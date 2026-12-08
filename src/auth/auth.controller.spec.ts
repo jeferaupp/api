@@ -70,6 +70,8 @@ describe('AuthController (HTTP)', () => {
 
     it.each([
       ['name vazio', { name: '   ', email: 'ana@ex.com', password: PASSWORD }],
+      ['name acima de 100 code points', { name: '❤️'.repeat(60), email: 'ana@ex.com', password: PASSWORD }],
+      ['name com caractere nulo', { name: 'a\u0000b', email: 'ana@ex.com', password: PASSWORD }],
       ['e-mail inválido', { name: 'Ana', email: 'ana-sem-arroba', password: PASSWORD }],
       ['senha curta', { name: 'Ana', email: 'ana@ex.com', password: 'curta' }],
       ['senha acima de 72 bytes', { name: 'Ana', email: 'ana@ex.com', password: 'ç'.repeat(37) }],

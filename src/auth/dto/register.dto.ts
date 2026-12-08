@@ -1,5 +1,6 @@
 import { Transform } from 'class-transformer';
 import { IsEmail, IsString, Length, MaxLength } from 'class-validator';
+import { FitsVarchar } from '../fits-varchar.decorator';
 import { MaxUtf8Bytes } from '../max-utf8-bytes.decorator';
 import { normalizeEmail, trim } from './transforms';
 
@@ -7,6 +8,7 @@ export class RegisterDto {
   @Transform(trim)
   @IsString({ message: 'O nome deve ser um texto.' })
   @Length(1, 100, { message: 'O nome deve ter de 1 a 100 caracteres.' })
+  @FitsVarchar(100, { message: 'O nome deve ter no máximo 100 caracteres, sem caractere nulo.' })
   name: string;
 
   @Transform(normalizeEmail)
