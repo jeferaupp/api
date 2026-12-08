@@ -1,0 +1,74 @@
+STATUS: READY
+AREAS: app.py,tests/*,src/*,package.json,package-lock.json,tsconfig.json,tsconfig.build.json,nest-cli.json,Dockerfile,.dockerignore,.gitignore,compose.yaml,.github/workflows/checks.yml,README.md
+
+# API NestJS com PostgreSQL, migrations, cadastro e login
+
+> Issue #1: Inicialização do projeto (api)
+
+## Resumo
+- Substitui o servidor Python de exemplo por um app NestJS em TypeScript.
+- Adiciona PostgreSQL ao `compose.yaml` da `api`, com esquema criado só por migrations (TypeORM) aplicadas na subida.
+- Implementa a parte `api` do contrato da feature: `POST /auth/register`, `POST /auth/login` e `GET /auth/me`, com senha gravada só como hash.
+- Troca o workflow de CI e o README para o app Node/TypeScript, de modo que `factory/checks/api.sh` (que delega a `node-app.sh`) passe.
+
+## Contexto
+- O repositório hoje tem `app.py` (servidor `http.server` com `GET /health` e `GET /items`), `tests/test_app.py` (`unittest`), `Dockerfile` (`python:3.12-slim`, porta 8000), `.dockerignore` (`*` e `!app.py`), `.gitignore` (`__pycache__/`, `*.pyc`, `.env`), `compose.yaml` (serviço `api`, `init: true`, porta `127.0.0.1:${API_PORT:-8000}:8000`, healthcheck em `/health`), `.github/workflows/checks.yml` (Python: `py_compile`, `unittest`, `docker compose config -q`) e `README.md`. Não há `AGENTS.md` nem `docs/` além desta spec.
+- Contrato da feature (`feature-spec.md` do job, publicado no workspace em `docs/specs/001-contrato-inicializa-o-do/spec.md`): a `api` é produtora; serviço Compose `api`, porta interna `3000`, publicada em `${API_PORT}`; healthcheck que não depende do `web`; sem CORS (só o servidor do `web` chama a `api`, por `http://api:3000`). Define endpoints, validação, formato de erro (padrão do NestJS: `statusCode`, `message`, `error`) e o objeto `User` (`id` UUID, `name`, `email`). Esta spec segue esse contrato sem alterá-lo.
+- `factory/checks/api.sh` executa `factory/checks/node-app.sh` na raiz do checkout: exige `package.json` e `package-lock.json`, scripts `build` e `test`, `node_modules` no `.gitignore`; roda `npm ci`, `lint`/`typecheck` se existirem, `build`, `test` e `docker compose config -q`. Não há PostgreSQL disponível nessa checagem, então `npm test` não pode depender de banco.
+- `compose.yaml` do workspace inclui `projects/api/compose.yaml` e `projects/web/compose.yaml` no mesmo projeto Compose (nomes de serviço e de volume compartilham o mesmo espaço). Convenção: serviço principal com o nome do repo, porta em `${<REPO>_PORT}`, healthcheck, sem `container_name`, banco e migrations no compose do próprio repo em volume nomeado.
+- `factory/bin/integrate` sobe o stack com `docker compose up -d --build --wait` (180 s) e `down -v` antes e depois: o banco começa vazio e as migrations precisam rodar sozinhas na subida.
+- Ambiente de referência: Linux/WSL2, Node 24 (`node --version` = v24.18.0), npm 11, Docker Compose v2.20+.
+
+## Requisitos
+- R1: `app.py` e `tests/test_app.py` são removidos; o repositório passa a ser um app NestJS em TypeScript com código em `src/` (`src/main.ts`, `src/app.module.ts` e módulos de `auth`, `users` e `database`), `tsconfig.json`, `tsconfig.build.json` e `nest-cli.json` na raiz. Não há pasta `test/` (testes ficam em `src/`) nem arquivos de configuração de lint ou formatação.
+- R2: `package.json` e `package-lock.json` ficam na raiz, com os scripts `build` (`nest build`, saída em `dist/`), `start` (`node dist/main`), `test` (Jest, execução única, sem watch, sem depender de PostgreSQL), `typecheck` (`tsc --noEmit`) e `migration:run` (aplica as migrations no banco de `DATABASE_URL`). `engines.node` declara `>=24`. Se houver script `lint`, ele passa.
+- R3: `.gitignore` passa a ignorar `node_modules/`, `dist/` e `.env`, e deixa de citar artefatos Python; `.dockerignore` deixa no contexto de build só o necessário para o build (`package.json`, `package-lock.json`, `tsconfig*.json`, `nest-cli.json`, `src/`).
+- R4: O app escuta em `0.0.0.0` na porta `PORT` (padrão `3000`), sem prefixo global de rota e sem CORS habilitado, e expõe `GET /health` com `200` e `{"status":"ok"}`.
+- R5: O app lê `DATABASE_URL` e `JWT_SECRET` do ambiente e encerra com código diferente de 0 e mensagem que cita o nome da variável quando qualquer uma falta ou está vazia, antes de tentar conectar ao banco.
+- R6: O esquema do banco é criado só por migrations TypeORM em `src/database/migrations/`, com `synchronize: false`. Uma migration inicial cria a tabela `users` com `id uuid` (chave primária, padrão `gen_random_uuid()`), `name varchar(100) not null`, `email varchar(254) not null` com índice único, `password_hash text not null` e `created_at timestamptz not null default now()`. O app aplica as migrations pendentes ao iniciar (`migrationsRun: true`), antes de aceitar requisições, e as mesmas migrations também rodam por `npm run migration:run`.
+- R7: `POST /auth/register` recebe `{"name","email","password"}` e valida com `ValidationPipe` global (`whitelist: true`, `transform: true`) e `class-validator`: `name` string com 1 a 100 caracteres após remover espaços das pontas, gravada sem esses espaços; `email` string em formato de e-mail com até 254 caracteres, convertida para minúsculas e sem espaços nas pontas antes de validar e gravar; `password` string com 8 a 72 caracteres e no máximo 72 bytes em UTF-8. Campo ausente, de tipo errado ou fora da regra devolve `400` no formato de erro do NestJS.
+- R8: Cadastro válido grava o usuário e devolve `201` com `{"id","name","email"}`. E-mail já cadastrado (comparado em minúsculas) devolve `409` com `message` legível; isso vale também quando a violação vem do índice único do banco (código PostgreSQL `23505`) em cadastros simultâneos.
+- R9: A senha é gravada só como hash, gerado com `crypto.scrypt` do Node com sal aleatório por usuário, e comparada com `crypto.timingSafeEqual`. Nenhuma resposta da API contém `password`, `passwordHash`, `password_hash`, o hash ou o texto da senha enviada.
+- R10: `POST /auth/login` recebe `{"email","password"}` (e-mail normalizado como em R7; `400` para corpo inválido) e, com credenciais corretas, devolve `200` com `{"accessToken": <JWT>, "user": {"id","name","email"}}`. O token é emitido por `@nestjs/jwt`, assinado com `JWT_SECRET`, com `sub` = `id` do usuário e validade de 1 hora.
+- R11: Login com e-mail inexistente ou senha errada devolve `401` com a mesma `message` nos dois casos; para e-mail inexistente o serviço ainda calcula um hash de comparação, para que os dois casos levem tempo parecido.
+- R12: `GET /auth/me` com `Authorization: Bearer <accessToken>` válido devolve `200` com `{"id","name","email"}` do usuário do token; sem cabeçalho, com token inválido, expirado ou de usuário inexistente devolve `401`.
+- R13: As mensagens de erro definidas pelo app (`409`, `401` e as de validação de R7) são em pt-BR, porque o `web` as mostra na tela.
+- R14: Há testes Jest em `src/**/*.spec.ts` que rodam sem PostgreSQL (repositório de usuários substituído por um dublê em memória) e cobrem: cadastro válido (`201`, sem campos de senha na resposta, hash diferente da senha gravado); `409` por e-mail repetido com caixa diferente; `400` para `name` vazio, e-mail inválido, senha curta, senha acima de 72 bytes e campo ausente; login correto com `accessToken` e `user`; `401` com mesma `message` para senha errada e e-mail inexistente; `GET /auth/me` com token válido (`200`), sem cabeçalho e com token inválido (`401`); e `GET /health`. Os testes HTTP sobem o app Nest em memória com `Test.createTestingModule` a partir dos módulos de `auth`, `users` e da rota de saúde (não do `AppModule`, para não exigir banco nem a validação de R5), com o repositório substituído pelo dublê, o mesmo `ValidationPipe` global de R7, `JWT_SECRET` definido no próprio teste, e usam `supertest`.
+- R15: `Dockerfile` em dois estágios sobre `node:24-alpine`: o primeiro roda `npm ci` e `npm run build`; o final tem só dependências de produção (`npm ci --omit=dev`) e `dist/`, roda como usuário não root (`node`), expõe `3000` e inicia com `node dist/main`.
+- R16: `compose.yaml` tem o serviço `api` (build `.`, `init: true`, porta `127.0.0.1:${API_PORT:-3000}:3000`, `DATABASE_URL` apontando para o serviço de banco, `JWT_SECRET` vindo de `${API_JWT_SECRET:-<valor de desenvolvimento>}`, `depends_on` do banco com `condition: service_healthy`, healthcheck que chama `GET /health` com `node` dentro do container) e o serviço `api-db` (`postgres:17-alpine`, `POSTGRES_USER`, `POSTGRES_PASSWORD` e `POSTGRES_DB` com padrão `api` (sobrescrevíveis por `${API_DB_USER}`, `${API_DB_PASSWORD}` e `${API_DB_NAME}`), dados no volume nomeado `api-db-data` montado em `/var/lib/postgresql/data`, healthcheck com `pg_isready`, sem porta publicada). Nenhum serviço usa `container_name`, e nada depende do `web`.
+- R17: `.github/workflows/checks.yml` deixa de usar Python: usa `actions/setup-node` com Node 24 e cache de npm, e roda `npm ci`, `npm run typecheck`, `npm run build`, `npm test` e `docker compose config -q`, mantendo gatilhos e `permissions` atuais.
+- R18: `README.md` descreve o app NestJS: stack, variáveis de ambiente (`PORT`, `DATABASE_URL`, `JWT_SECRET`, `API_PORT`, `API_JWT_SECRET`), endpoints (`/health`, `/auth/register`, `/auth/login`, `/auth/me`), como criar uma migration nova e os comandos `npm ci`, `npm test`, `npm run build`, `docker compose up -d --build --wait` e `docker compose down -v`, informando SO e versões assumidas.
+
+## Critérios de aceite
+1. (R1) `ls app.py tests/test_app.py` falha por arquivo inexistente; `ls src/main.ts src/app.module.ts nest-cli.json tsconfig.json tsconfig.build.json` lista todos.
+2. (R2, R3) `node -e 'const p=require("./package.json");console.log(Object.keys(p.scripts).join(","))'` mostra `build`, `start`, `test`, `typecheck` e `migration:run`; `npm ci && npm run typecheck && npm run build && npm test` termina com código 0 sem PostgreSQL rodando; `git check-ignore -q node_modules/x`, `git check-ignore -q dist/x` e `git check-ignore -q .env`, rodados um por vez, terminam com código 0.
+3. (R14) `npm test` lista testes para cada caso de R14 e todos passam; `grep -rn "supertest" src/` encontra os testes HTTP.
+4. (R1, R6) `ls test` falha por pasta inexistente; `ls src/database/migrations/` mostra a migration inicial; `grep -rn "synchronize" src/` mostra só `false`; a migration contém `users`, `gen_random_uuid()`, `password_hash` e o índice único de `email`.
+5. (R15, R16) Com Docker, `docker compose up -d --build --wait` termina com código 0 e `docker compose ps` mostra `api` e `api-db` como `healthy`; `curl -s http://127.0.0.1:3000/health` devolve `{"status":"ok"}`; `docker compose exec api-db psql -U api -d api -c '\d users'` mostra a tabela criada pela migration; `docker compose down -v` remove o volume. `grep -n container_name compose.yaml` não encontra nada.
+6. (R7, R8, R13) Com o stack de pé: `curl -s -i -X POST localhost:3000/auth/register -H 'Content-Type: application/json' -d '{"name":"Ana","email":"Ana@Ex.com","password":"segredo123"}'` devolve `201` com `id`, `name` e `email` = `ana@ex.com`; repetir com `ana@ex.com` devolve `409` com `message` em pt-BR; com `"password":"curta"` ou sem `name` devolve `400` com `message`.
+7. (R9) Após o cadastro do item 6, `docker compose exec api-db psql -U api -d api -c 'select password_hash from users'` mostra um valor diferente de `segredo123`; nenhuma resposta dos itens 6, 8 e 9 contém `password`, `passwordHash`, `password_hash` ou `segredo123`.
+8. (R10, R11) `POST /auth/login` com `{"email":"ana@ex.com","password":"segredo123"}` devolve `200` com `accessToken` e `user`; com senha errada e com e-mail inexistente devolve `401` com a mesma `message` nas duas respostas.
+9. (R12) `curl -s -i localhost:3000/auth/me -H "Authorization: Bearer <accessToken do item 8>"` devolve `200` com o `User`; sem o cabeçalho e com `Bearer abc` devolve `401`.
+10. (R5) `docker compose run --rm --no-deps -e JWT_SECRET= api` encerra com código diferente de 0 e a saída contém `JWT_SECRET`; `docker compose run --rm --no-deps -e DATABASE_URL= api` encerra com código diferente de 0 e a saída contém `DATABASE_URL`; `docker compose exec api id -u` não imprime `0`.
+11. (R17) `.github/workflows/checks.yml` contém `actions/setup-node`, `npm ci`, `npm run typecheck`, `npm run build`, `npm test` e `docker compose config -q`, e não contém `python`.
+12. (R18) `README.md` cita NestJS, PostgreSQL, `DATABASE_URL`, `JWT_SECRET`, `/auth/register`, `/auth/login`, `/auth/me` e `docker compose up -d --build --wait`, e não cita `/items` nem `app.py`.
+
+## Fora de escopo
+- Implementação do `web` (telas, cookie de sessão, endpoints `/api/auth/*`, middleware): job filho do `web`.
+- Testes de ponta a ponta em `tests/integration/template-1/` e `docs/architecture.md` do workspace: job de contrato.
+- Logout, recuperação e troca de senha, confirmação de e-mail, login social, autenticação em dois fatores, perfis e permissões, criptografia de nome e e-mail, refresh token, limite de tentativas de login, publicação em produção (HTTPS, segredos gerenciados).
+- Alterar `projects/projects.json`, `factory/checks/*` ou `factory/config.json` (arquivos protegidos do workspace).
+- Manter `GET /items` do app de exemplo.
+
+## Premissas
+- TypeORM como ORM e ferramenta de migrations: é a integração oficial do NestJS (`@nestjs/typeorm`) e tem migrations versionadas em TypeScript.
+- Migrations aplicadas na subida do próprio app (`migrationsRun: true`), em vez de um serviço Compose de uma execução só: `docker compose up --wait` com container que termina é frágil, e o banco começa vazio a cada integração.
+- Hash com `crypto.scrypt` do Node: dispensa dependência nativa (bcrypt/argon2) no build do container, e um hash por login fica bem abaixo do limite de 2 s. O limite de 72 bytes da senha vem do contrato e é validado mesmo sem bcrypt.
+- Token JWT via `@nestjs/jwt` com validade de 1 hora: atende o mínimo do contrato sem refresh token.
+- Serviço de banco `api-db` e volume `api-db-data`: os composes da `api` e do `web` dividem o mesmo projeto, e o prefixo evita colisão de nomes.
+- `JWT_SECRET` com valor padrão de desenvolvimento só no `compose.yaml` (via `API_JWT_SECRET`), para o stack local subir sem configuração; o app em si exige a variável. Segredos de produção estão fora de escopo.
+- Porta publicada padrão `3000` (antes `8000`), igual à interna definida no contrato; `integrate` sobrescreve com `API_PORT`.
+- `postgres:17-alpine` e `node:24-alpine`: versões principais fixas para builds reprodutíveis; Node 24 é o instalado no ambiente da factory.
+- Mensagens de erro em pt-BR: o contrato diz que `message` é mostrada na tela, e a UI do produto é em pt-BR.
+- Script `lint` não é exigido; se o scaffold do Nest o incluir, ele precisa passar (`node-app.sh` roda quando existe).
+- `engines.node` `>=24`, sem `.nvmrc`: o mínimo necessário para indicar a versão.
