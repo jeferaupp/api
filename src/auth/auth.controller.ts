@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { AttemptLimiter } from './attempt-limiter';
-import { LoginAttemptsGuard } from './attempt-limit.guard';
+import { LoginAttemptsGuard, RegisterAttemptsGuard } from './attempt-limit.guard';
 import { JwtAuthGuard } from './auth.guard';
 import { AuthService } from './auth.service';
 import { resolveClientIp } from './client-ip';
@@ -17,6 +17,7 @@ export class AuthController {
   ) {}
 
   @Post('register')
+  @UseGuards(RegisterAttemptsGuard)
   register(@Body() dto: RegisterDto): Promise<PublicUser> {
     return this.auth.register(dto);
   }
