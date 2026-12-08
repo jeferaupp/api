@@ -73,6 +73,7 @@ describe('AuthController (HTTP)', () => {
       ['name acima de 100 code points', { name: '❤️'.repeat(60), email: 'ana@ex.com', password: PASSWORD }],
       ['name com caractere nulo', { name: 'a\u0000b', email: 'ana@ex.com', password: PASSWORD }],
       ['e-mail inválido', { name: 'Ana', email: 'ana-sem-arroba', password: PASSWORD }],
+      ['e-mail com surrogate solto', { name: 'Ana', email: 'a\ud800b@ex.com', password: PASSWORD }],
       ['senha curta', { name: 'Ana', email: 'ana@ex.com', password: 'curta' }],
       ['senha acima de 72 bytes', { name: 'Ana', email: 'ana@ex.com', password: 'ç'.repeat(37) }],
       ['campo ausente', { email: 'ana@ex.com', password: PASSWORD }],
@@ -85,6 +86,24 @@ describe('AuthController (HTTP)', () => {
       expect(Array.isArray(response.body.message)).toBe(true);
       expect(response.body.message.length).toBeGreaterThan(0);
       expect(users.users.size).toBe(0);
+    });
+
+    it.each([
+      ['101 caracteres', 'a'.repeat(101), 'O nome deve ter de 1 a 100 caracteres.'],
+      ['emojis acima de 100 code points', '❤️'.repeat(60), 'O nome deve ter de 1 a 100 caracteres.'],
+      ['só espaços', '   ', 'O nome deve ter de 1 a 100 caracteres.'],
+      ['caractere nulo', 'a\u0000b', 'O nome contém um caractere inválido.'],
+    ])('devolve uma única mensagem para nome com %s', async (_case, name, message) => {
+      const response = await register({ name, email: 'ana@ex.com', password: PASSWORD });
+      expect(response.body.message).toEqual([message]);
+    });
+
+    it('não repete mensagens quando o nome está ausente', async () => {
+      const response = await register({ email: 'ana@ex.com', password: PASSWORD });
+      expect([...response.body.message].sort()).toEqual([
+        'O nome deve ser um texto.',
+        'O nome deve ter de 1 a 100 caracteres.',
+      ]);
     });
 
     it('devolve 400 sem ecoar o corpo quando o JSON é malformado', async () => {
@@ -131,6 +150,12 @@ describe('AuthController (HTTP)', () => {
     it('devolve 400 para corpo inválido', async () => {
       const response = await login({ email: 'ana@ex.com' });
       expect(response.status).toBe(400);
+    });
+
+    it('devolve 400 para e-mail com surrogate solto', async () => {
+      const response = await login({ email: 'a\ud800b@ex.com', password: PASSWORD });
+      expect(response.status).toBe(400);
+      expect(response.body.message).toEqual(['Informe um e-mail válido.']);
     });
   });
 
