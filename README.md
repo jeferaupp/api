@@ -31,11 +31,21 @@ Sem `DATABASE_URL` ou `JWT_SECRET`, o app encerra com erro que cita a variável 
 | Método e caminho | Corpo | Respostas |
 | --- | --- | --- |
 | `GET /health` | nenhum | `200` com `{"status":"ok"}` |
-| `POST /auth/register` | `{"name","email","password"}` | `201` com `{"id","name","email"}`; `400` dados inválidos; `409` e-mail já cadastrado |
-| `POST /auth/login` | `{"email","password"}` | `200` com `{"accessToken","user"}`; `400` corpo inválido; `401` e-mail ou senha inválidos |
+| `POST /auth/register` | `{"name","email","password"}` | `201` com `{"id","name","email"}`; `400` dados inválidos; `409` e-mail já cadastrado; `429` muitas tentativas de cadastro do mesmo IP |
+| `POST /auth/login` | `{"email","password"}` | `200` com `{"accessToken","user"}`; `400` corpo inválido; `401` e-mail ou senha inválidos; `429` muitas tentativas de login do mesmo IP |
 | `GET /auth/me` | cabeçalho `Authorization: Bearer` seguido do `accessToken` | `200` com `{"id","name","email"}`; `401` sem token, token inválido ou expirado |
 
 Regras do cadastro: `name` com 1 a 100 caracteres (sem espaços nas pontas); `email` válido, com até 254 caracteres, gravado em minúsculas; `password` com 8 a 72 caracteres e até 72 bytes. Os erros seguem o padrão do NestJS (`{"statusCode","message","error"}`), com `message` em pt-BR. Não há CORS: só o servidor do `web` chama a API.
+
+## Limite de tentativas
+
+- Login: 20 falhas (`401`) por IP em 15 minutos. Só o `401` conta; `200`, `400` e `429` não contam.
+- Cadastro: 30 chamadas por IP em 1 hora, com qualquer resultado (`201`, `400`, `409`). O `429` não conta.
+- A janela é fixa e começa no primeiro evento contado. Login e cadastro têm contagens separadas.
+- Quando o limite estoura, a resposta é `429` com `error` `"Too Many Requests"` e a `message` da rota.
+- O IP é o último valor válido de `X-Forwarded-For` ou, sem ele, o endereço do par TCP. `::ffff:a.b.c.d` conta como `a.b.c.d`.
+- Os contadores ficam na memória do processo e zeram quando a `api` reinicia.
+- A `api` confia em `X-Forwarded-For` de qualquer chamador, porque só o `web` (na rede do stack) e `127.0.0.1` do host a alcançam.
 
 ## Comandos
 
