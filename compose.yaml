@@ -1,13 +1,37 @@
-# Sem container_name: o nome do projeto (-p) isola execuções simultâneas.
+# Nenhum serviço fixa nome de container: o nome do projeto (-p) isola execuções simultâneas.
+# O prefixo api- no banco e no volume evita colisão com o compose do web no mesmo projeto.
 services:
   api:
     build: .
-    # Repassa o SIGTERM ao Python: sem isso cada parada espera 10 s.
+    # Repassa o SIGTERM ao Node: sem isso cada parada espera 10 s.
     init: true
     ports:
-      - "127.0.0.1:${API_PORT:-8000}:8000"
+      - "127.0.0.1:${API_PORT:-3000}:3000"
+    environment:
+      DATABASE_URL: postgres://${API_DB_USER:-api}:${API_DB_PASSWORD:-api}@api-db:5432/${API_DB_NAME:-api}
+      # Valor só para desenvolvimento local; em outro ambiente defina API_JWT_SECRET.
+      JWT_SECRET: ${API_JWT_SECRET:-dev-only-jwt-secret-change-me}
+    depends_on:
+      api-db:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 2s
       timeout: 3s
-      retries: 15
+      retries: 30
+  api-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${API_DB_USER:-api}
+      POSTGRES_PASSWORD: ${API_DB_PASSWORD:-api}
+      POSTGRES_DB: ${API_DB_NAME:-api}
+    volumes:
+      - api-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  api-db-data:

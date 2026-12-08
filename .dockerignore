@@ -1,2 +1,9 @@
+# Contexto mínimo: só o que o build precisa.
 *
-!app.py
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.build.json
+!nest-cli.json
+!src/
+src/**/*.spec.ts
