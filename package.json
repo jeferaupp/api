@@ -8,6 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "dev": "nest start --watch --env-file .env",
     "build": "nest build",
     "start": "node dist/main",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
